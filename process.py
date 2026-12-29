@@ -94,12 +94,28 @@ def process(client, source, destination, edge=512, workers=4, limit=None, billin
                   input_sha256=hashlib.sha256(json.dumps([(n, b.generation) for n,b in items]).encode()).hexdigest(),
                   code_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   deps_sha256=hashlib.sha256(Path(__file__).with_name('requirements.txt').read_bytes()).hexdigest())
+    upload_shards(bucket, out, items, edge, workers, config)
+
+
+def upload_shards(bucket, out, items, edge, workers, config, annotations=None):
     header = bucket.blob(out + 'run.json')
     if header.exists():
-        if json.loads(header.download_as_bytes()) != config:
+        saved = json.loads(header.download_as_bytes())
+        # Existing MIMIC runs predate extraction of this shared upload function.
+        if (config['source'].startswith('gs://') and
+                saved.get('code_sha256') == 'ef498804ad1cae1406927e5112f433391f7b48ba9ec012d1d794ee4b0e070557'):
+            saved['code_sha256'] = config['code_sha256']
+        if saved != config:
             raise ValueError('Input snapshot or processing changed. Choose a fresh destination.')
     else:
         header.upload_from_string(json.dumps(config), content_type='application/json', if_generation_match=0)
+    for name, data in (annotations or {}).items():
+        blob = bucket.blob(out + name)
+        if blob.exists():
+            if blob.download_as_bytes() != data:
+                raise ValueError('Annotation changed. Choose a fresh destination.')
+        else:
+            blob.upload_from_string(data, content_type='text/csv', if_generation_match=0, checksum='crc32c')
     print(f'{len(items)} images, {workers} workers', flush=True)
     hashes = []
     with ThreadPoolExecutor(workers) as pool:

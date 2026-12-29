@@ -1,11 +1,51 @@
-# MIMIC small
+# MIMIC and CheXpert small
 
 CPU-only conversion from a private Google Cloud Storage JPEG or PNG prefix
 to a private GCS prefix of tar shards. Default output is 8-bit grayscale PNG
 with a 512 px long-edge cap. No crop, stretching, upsampling or square padding.
 Keep the original archive. Conversion cannot recover detail lost to JPEG.
 
-## 1. Check access on the VM
+## CheXpert from local ZIP archives
+
+Test a validation ZIP locally from the repository root. This also works with
+a combined ZIP containing both splits. No extraction, GCS credentials or
+uploads are needed for this check. The wrapper installs dependencies on setup.
+
+```bash
+./run.sh chexpert /path/to/valid.zip --split valid --check
+```
+
+This reads every selected image, verifies its ZIP CRC and builds the PNG TAR
+shards in memory, printing their SHA-256 digests. To write to a private bucket
+with Application Default Credentials use the following commands.
+
+```bash
+export DEST=gs://YOUR-PRIVATE-BUCKET/chexpert-512
+./run.sh chexpert /path/to/valid.zip --split valid --destination "$DEST"
+./run.sh chexpert /path/to/train-*.zip --split train --destination "$DEST"
+```
+
+Use the same combined ZIP in both commands if needed. Each input must be a
+complete ZIP with a unique, stable filename. Keep split-specific archives
+separate when there is no explicit train or valid directory inside the ZIP.
+In that case --split supplies the split. Prefix directories are stripped.
+For example, CheXpert-v1.0/valid/patient001/study2/view1_frontal.jpg becomes
+valid/patient001/study2/view1_frontal.png in the TAR. Use the manifest
+source field to match the original filename after removing the CSV path prefix.
+
+Matching train.csv, valid.csv or validation.csv files are copied byte-for-byte.
+For archives without embedded annotations, add --csv /path/to/train.csv or
+--csv /path/to/valid.csv. A shared CSV is preserved with each archive.
+Check the printed CSV list before a large run. No annotations are inferred.
+
+Output lives under DEST/<split>/<archive-stem>/ with independent run.json,
+part-*.tar, SHA256SUMS and CSVs. Verify SHA256SUMS within each archive
+directory. CSV digests are in run.json. Rerun any subset in any order.
+Existing shards are reused. Changed image membership, member CRC/size,
+annotations or processing options require a fresh destination. Keep archive
+names stable between runs. Repeated output paths in one invocation are rejected.
+
+## MIMIC · 1. Check access on the VM
 
 Use a dedicated Linux VM with Python 3.11 or 3.12 and the Google Cloud CLI.
 Start with 4 vCPUs and 16 GB RAM. No GPU or full local dataset copy is needed.
