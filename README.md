@@ -22,6 +22,18 @@ whole archive. Conversion uses the same 512 px long-edge cap, 8-bit grayscale
 PNG encoder, 512-image TAR shards and GCS checksums as MIMIC and CheXpert.
 Defaults are --workers 4 and --edge 512. Source ZIPs remain untouched.
 
+PadChest skips only confirmed constant unsigned grayscale PNGs. Other errors
+stop processing. Each shard still covers the original 512 source positions,
+so a rejected image leaves a smaller shard. The final rejected_images.csv
+lists the archive, image ID, native dtype, extrema and reason. Console counts
+include previously processed shards. SHA256SUMS continues to cover the TARs.
+
+For an interrupted run, keep run.json, the original ZIP and all uploaded
+shards. Repeat the original command with the same prefix and edge. The
+processor accepts the previous PadChest version if the other fingerprints
+match. It downloads completed TARs for checksum and manifest verification
+and rechecks omitted source images to reconstruct the CSV before completion.
+
 Each ZIP has independent resume state. For 0.zip, look for run.json,
 part-*.tar and finally SHA256SUMS under $DEST/0/. Rerun the same command
 after an interruption. Use a fresh prefix if the inputs or settings change.
