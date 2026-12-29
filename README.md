@@ -5,6 +5,30 @@ to a private GCS prefix of tar shards. Default output is 8-bit grayscale PNG
 with a 512 px long-edge cap. No crop, stretching, upsampling or square padding.
 Keep the original archive. Conversion cannot recover detail lost to JPEG.
 
+## PadChest from local numbered ZIPs
+
+Download each chunk to your VM yourself, keeping its numeric filename.
+No extraction or Nextcloud credentials are needed. From the repo directory:
+
+```bash
+./run.sh padchest "$HOME/0.zip" --check --limit 8
+export DEST=gs://YOUR-PRIVATE-BUCKET/padchest-512
+./run.sh padchest "$HOME/0.zip" --destination "$DEST"
+./run.sh padchest "$HOME/1.zip" "$HOME/2.zip" --destination "$DEST"
+```
+
+The check processes images in memory without GCS. Omit --limit to check the
+whole archive. Conversion uses the same 512 px long-edge cap, 8-bit grayscale
+PNG encoder, 512-image TAR shards and GCS checksums as MIMIC and CheXpert.
+Defaults are --workers 4 and --edge 512. Source ZIPs remain untouched.
+
+Each ZIP has independent resume state. For 0.zip, look for run.json,
+part-*.tar and finally SHA256SUMS under $DEST/0/. Rerun the same command
+after an interruption. Use a fresh prefix if the inputs or settings change.
+Keep the separately distributed labels CSV and license privately alongside
+the output. TAR paths are ImageDir/ImageID, for example 0/example.png.
+No split is inferred. Group by PatientID when creating train and validation sets.
+
 ## CheXpert from local ZIP archives
 
 Test a validation ZIP locally from the repository root. This also works with
