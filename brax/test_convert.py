@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 from PIL import Image
 from pydicom.dataset import Dataset, FileMetaDataset
+from unittest.mock import Mock
 from pydicom.uid import ExplicitVRLittleEndian, RLELossless, SecondaryCaptureImageStorage
 
 import test_process
@@ -57,13 +58,23 @@ class BraxTest(unittest.TestCase):
         image, sheet = fake.files
         image.name = 'files/id1/Study1/Series1/image-1.dcm'
         image.download_as_bytes.return_value = dicom(np.arange(32).reshape(4, 8), PatientID='1')
-        sheet.name = 'files/master_spreadsheet.csv'
-        sheet.download_as_bytes.return_value = b'PatientID\n1\n'
+        sheet.name = 'files/master_spreadsheet_update.csv'
+        sheet.download_as_bytes.return_value = b'DicomPath,PatientID\r\nid1/Study1/Series1/image-1.dcm,1\r\n'
+        extra = Mock(generation=42)
+        extra.name = 'files/000-unindexed.dcm'
+        fake.files.append(extra)
         def run(**kw):
             convert.run(fake.client, 'gs://src/files', 'gs://dst/out', limit=1, edge=4, **kw)
         run(check=True)
         self.assertFalse(fake.blobs)
         run()
+        extra.download_as_bytes.assert_not_called()
+        config = json.loads(fake.blobs['out/run.json'].download_as_bytes())
+        self.assertEqual(config['source_dicom_count'], 2)
+        self.assertEqual(config['indexed_count'], 1)
+        self.assertEqual(config['excluded_unindexed_count'], 1)
+        self.assertEqual(fake.blobs['out/master_spreadsheet.csv'].download_as_bytes(),
+                         sheet.download_as_bytes.return_value)
         blob = fake.blobs['out/part-00000.tar']
         with tarfile.open(fileobj=io.BytesIO(blob.download_as_bytes())) as tar:
             row, = json.load(tar.extractfile('manifest.json'))
@@ -74,3 +85,25 @@ class BraxTest(unittest.TestCase):
         image.generation += 1
         with self.assertRaises(ValueError):
             run()
+
+    def test_index_missing_and_duplicate(self):
+        items = [('a.dcm', object())]
+        for body, message in [
+            (b'DicomPath\nmissing.dcm\n', 'missing from source'),
+            (b'DicomPath\na.dcm\n./a.dcm\n', 'Duplicate CSV'),
+            (b'DicomPath\n../a.dcm\n', 'Invalid CSV'),
+            (b'PatientID\n1\n', 'Missing DicomPath'),
+        ]:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    convert.indexed_items(items, body)
+
+    def test_index_order_and_normalization(self):
+        a, b, extra = object(), object(), object()
+        self.assertEqual(
+            convert.indexed_items(
+                [('b.dcm', b), ('a.dcm', a), ('extra.dcm', extra)],
+                b'\xef\xbb\xbfDicomPath\r\n./b.dcm\r\na.dcm\r\n',
+            ),
+            [('a.dcm', a), ('b.dcm', b)],
+        )
