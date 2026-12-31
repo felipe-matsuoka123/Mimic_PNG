@@ -180,9 +180,18 @@ def run(client, source, destination, billing_project=None, edge=512, workers=2,
                   spreadsheet_sha256=sha(sheet), spreadsheet_source=sheets[0].name,
                   code={p: sha((root/p).read_bytes()) for p in
                         ['brax/convert.py', 'brax/requirements.txt', 'requirements.txt', 'process.py']})
+    from brax.compat import resume_dicom
+    resume_dicom(bucket, out, config)
+    write_shards(bucket, out, config, sheet, items, load, workers)
+
+
+def write_shards(bucket, out, config, sheet, items, load, workers,
+                 csv_name='master_spreadsheet.csv'):
+    """Write immutable shards and return the number and size of new TARs."""
+    written = total = 0
     put(bucket, out+'run.json', encode(config), 'application/json')
-    put(bucket, out+'master_spreadsheet.csv', sheet, 'text/csv')
-    hashes = [sha(sheet)+'  master_spreadsheet.csv\n']
+    put(bucket, out+csv_name, sheet, 'text/csv')
+    hashes = [sha(sheet)+'  '+csv_name+'\n']
     with ThreadPoolExecutor(workers) as pool:
         for start in range(0, len(items), process.SHARD):
             name = f'part-{start//process.SHARD:05d}.tar'
@@ -205,6 +214,8 @@ def run(client, source, destination, billing_project=None, edge=512, workers=2,
                         records.append(record)
                     add('manifest.json', encode(records))
                 payload = stream.getvalue()
+                written += len(records)
+                total += len(payload)
                 digest = sha(payload)
                 blob.metadata = dict(sha256=digest, run=sha(encode(config)))
                 blob.upload_from_string(payload, content_type='application/x-tar',
@@ -212,6 +223,7 @@ def run(client, source, destination, billing_project=None, edge=512, workers=2,
             hashes.append(f'{digest}  {name}\n')
             print(name, digest, flush=True)
     put(bucket, out+'SHA256SUMS', ''.join(hashes).encode(), 'text/plain')
+    return written, total
 
 
 if __name__ == '__main__':

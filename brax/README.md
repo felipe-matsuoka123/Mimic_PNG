@@ -67,3 +67,67 @@ requirements and CSV.
 Existing shards are reused via their stored run and SHA-256 metadata. A changed
 snapshot requires a new prefix. SHA256SUMS is published last. Verify downloaded
 files with `sha256sum -c SHA256SUMS` from the output directory.
+
+## Official PNG input
+
+Use the existing Python 3.11 VM and its authorized Application Default Credentials.
+The GCS CLI and Python can use different accounts. A CLI listing alone does
+not confirm Python access. The following commands start in the repository root.
+
+```bash
+git switch feature/brax-gcs
+git pull --ff-only origin feature/brax-gcs
+test -x .venv-brax/bin/python || python3 -m venv .venv-brax
+source .venv-brax/bin/activate
+python -m pip install -r brax/requirements.txt
+python -m unittest test_process test_padchest brax.test_convert brax.test_png
+export PROJECT=mimiciii-381118
+export SRC=gs://brax-1.1.0.physionet.org
+export DEST=gs://minirad-brax512-381118/brax-png-512
+export PILOT="${DEST}-pilot"
+export DICOM=gs://minirad-brax512-381118/brax-512-pilot-indexed
+```
+
+Read-only check, including the full path audit and 12 evenly spaced decodes.
+Requester Pays charges apply. No destination access is tested.
+
+```bash
+python -m brax.png "$SRC" "$DEST" --billing-project "$PROJECT" --workers 2 --check --limit 12
+```
+
+Run just the first 32 sorted indexed PNGs with two workers. Rerunning the
+same command reuses completed shards. Time estimates include indexing once
+and extrapolate the new TAR write phase only. A cached run is not a benchmark.
+
+```bash
+python -m brax.png "$SRC" "$PILOT" --billing-project "$PROJECT" --workers 2 --limit 32
+```
+
+Compare with the existing indexed DICOM pilot. Both TARs stay private.
+This reads without extracting TAR members to disk.
+
+```bash
+umask 077
+mkdir -p brax-review
+gcloud storage cp "$PILOT/part-00000.tar" brax-review/png.tar
+gcloud storage cp "$PILOT/master_spreadsheet_update.csv" brax-review/index.csv
+gcloud storage cp "$DICOM/part-00000.tar" brax-review/dicom.tar
+python -m brax.compare brax-review/png.tar brax-review/dicom.tar brax-review/index.csv brax-review/results
+```
+
+The comparison joins manifest sources via PngPath and DicomPath, reports
+unmatched counts, and writes comparison.csv plus eight pairs per contact sheet
+(PNG left, DICOM right). Inspect dimensions, min, p01, median, p99, max,
+mean and population standard deviation. Different windowing and intermediate
+resolutions can affect contrast and dimensions. Pixel equality is not expected.
+
+The release CSV uses exact bucket-relative images/id_…/Study_…/Series_…/image-….png
+keys. The adapter fails on missing or duplicate paths before writing and excludes
+unindexed objects. The full cohort should contain 40,967 images in 81 shards.
+A limited run still preserves the entire original master_spreadsheet_update.csv.
+PNG runs use dedicated brax-png-* prefixes. Keep pilots separate from production.
+Each manifest records source, generation, path, source_wh and output_wh.
+Only single-frame opaque grayscale 8-bit PNGs are accepted. Constant images are
+flagged and preserved. The adapter uses a 512-pixel long-edge cap, float bicubic
+downsampling and rounded 8-bit PNG output without rewindowing or rescaling
+intensity. Smaller images retain their pixel values. No DICOM tags are inferred.

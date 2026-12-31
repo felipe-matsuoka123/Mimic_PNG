@@ -14,3 +14,7 @@
 !brax/test_convert.py
 !brax/requirements.txt
 !brax/README.md
+!brax/png.py
+!brax/compare.py
+!brax/test_png.py
+!brax/compat.py

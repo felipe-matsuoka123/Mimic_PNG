@@ -167,3 +167,6 @@ Tests use synthetic images and mocked GCS. No patient data is included.
 
 See the [BRAX DICOM adapter](brax/README.md) for setup, a read-only check,
 a small pilot and resumable production conversion. Run it as a Python module.
+
+For the official 1024-wide BRAX PNG release, use the [PNG adapter and matched
+pilot comparison](brax/README.md#official-png-input) on feature/brax-gcs.
