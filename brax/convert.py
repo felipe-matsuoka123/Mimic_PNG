@@ -1,8 +1,10 @@
 """Stream PhysioNet BRAX v1.1.0 from GCS into private PNG shards."""
 import argparse
+import csv
 import hashlib
 import io
 import json
+import posixpath
 import tarfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -92,6 +94,40 @@ def put(bucket, key, data, mime):
         blob.upload_from_string(data, content_type=mime, if_generation_match=0, checksum='crc32c')
 
 
+def indexed_items(items, sheet):
+    """Select exactly the DICOM paths in the official image-level CSV."""
+    available = dict(items)
+    if len(available) != len(items):
+        raise ValueError('Duplicate source DICOM paths')
+    reader = csv.DictReader(io.StringIO(sheet.decode('utf-8-sig')))
+    if 'DicomPath' not in (reader.fieldnames or []):
+        raise ValueError('Missing DicomPath in BRAX spreadsheet')
+    expected = set()
+    for row in reader:
+        path = (row['DicomPath'] or '').strip().replace('\\', '/')
+        if not path or '..' in path.split('/'):
+            raise ValueError('Invalid CSV DicomPath')
+        path = posixpath.normpath(path).lstrip('/')
+        if not path.lower().endswith(('.dcm', '.dicom')):
+            raise ValueError('Expected a DICOM path in CSV')
+        if path in expected:
+            raise ValueError('Duplicate CSV DicomPath')
+        expected.add(path)
+    if not expected:
+        raise ValueError('No image rows in BRAX spreadsheet')
+    missing = expected - available.keys()
+    extra = available.keys() - expected
+    print(f'{len(available)} DICOMs found; {len(expected)} CSV images; '
+          f'{len(expected) - len(missing)} matched; {len(missing)} missing; '
+          f'{len(extra)} unindexed (excluded)', flush=True)
+    if missing:
+        raise ValueError(f'{len(missing)} indexed DICOMs missing from source')
+    selected = [(name, available[name]) for name in sorted(expected)]
+    if len({name.rsplit('.', 1)[0] for name, _ in selected}) != len(selected):
+        raise ValueError('Duplicate output PNG paths')
+    return selected
+
+
 def run(client, source, destination, billing_project=None, edge=512, workers=2,
         limit=None, check=False):
     src, prefix = process.location(source)
@@ -108,15 +144,17 @@ def run(client, source, destination, billing_project=None, edge=512, workers=2,
             if any(p in ('', '.', '..') for p in name.split('/')) or '\\' in name:
                 raise ValueError('Unsafe source path')
             items.append((name, blob))
-        elif name.split('/')[-1].lower() == 'master_spreadsheet.csv':
+        elif name.split('/')[-1].lower() in ('master_spreadsheet.csv',
+                                             'master_spreadsheet_update.csv'):
             sheets.append(blob)
-    items.sort(key=lambda x: x[0])
-    print(len(items), 'DICOMs found', flush=True)
-    if len(sheets) != 1 or not items or len({n.rsplit('.', 1)[0] for n, _ in items}) != len(items):
-        raise ValueError('Expected one master_spreadsheet.csv and unique DICOM paths')
-    if not limit and not check and len(items) != 40967:
-        raise ValueError('Unexpected BRAX v1.1.0 count, check source')
+    if len(sheets) != 1 or not items:
+        raise ValueError('Expected one BRAX spreadsheet and DICOMs')
     sheet = read(sheets[0])
+    source_count = len(items)
+    items = indexed_items(items, sheet)
+    indexed_count = len(items)
+    if not limit and not check and indexed_count != 40967:
+        raise ValueError('Unexpected BRAX v1.1.0 indexed count, check source')
 
     def load(item):
         name, blob = item
@@ -136,6 +174,8 @@ def run(client, source, destination, billing_project=None, edge=512, workers=2,
     bucket = client.bucket(dst)
     root = Path(__file__).resolve().parent.parent
     config = dict(source=source, count=len(items), edge=edge, shard_size=process.SHARD,
+                  source_dicom_count=source_count, indexed_count=indexed_count,
+                  excluded_unindexed_count=source_count-indexed_count,
                   input_sha256=sha(encode([(n, b.generation) for n, b in items])),
                   spreadsheet_sha256=sha(sheet), spreadsheet_source=sheets[0].name,
                   code={p: sha((root/p).read_bytes()) for p in
