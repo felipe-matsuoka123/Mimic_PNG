@@ -83,7 +83,7 @@ python -m pip install -r brax/requirements.txt
 python -m unittest test_process test_padchest brax.test_convert brax.test_png
 export PROJECT=mimiciii-381118
 export SRC=gs://brax-1.1.0.physionet.org
-export DEST=gs://minirad-brax512-381118/brax-png-512
+export DEST=gs://minirad-brax512-381118/brax-png-512-qc1
 export PILOT="${DEST}-pilot"
 export DICOM=gs://minirad-brax512-381118/brax-512-pilot-indexed
 ```
@@ -123,7 +123,7 @@ resolutions can affect contrast and dimensions. Pixel equality is not expected.
 
 The release CSV uses exact bucket-relative images/id_…/Study_…/Series_…/image-….png
 keys. The adapter fails on missing or duplicate paths before writing and excludes
-unindexed objects. The full cohort should contain 40,967 images in 81 shards.
+unindexed objects. The 40,967 indexed rows yield 40,954 eligible images in 80 shards after QC.
 A limited run still preserves the entire original master_spreadsheet_update.csv.
 PNG runs use dedicated brax-png-* prefixes. Keep pilots separate from production.
 Each manifest records source, generation, path, source_wh and output_wh.
@@ -131,3 +131,33 @@ Only single-frame opaque grayscale 8-bit PNGs are accepted. Constant images are
 flagged and preserved. The adapter uses a 512-pixel long-edge cap, float bicubic
 downsampling and rounded 8-bit PNG output without rewindowing or rescaling
 intensity. Smaller images retain their pixel values. No DICOM tags are inferred.
+
+
+### PNG geometry QC and restart
+
+The full index is reconciled before any PNG reads, including for pilots.
+Of 41,261 PNG objects, 294 are unindexed. Of the 40,967 indexed rows,
+exclude 13 where max(Rows, Columns) > 3 × min(Rows, Columns) using original
+CSV dimensions. Exactly 3:1 passes. Invalid dimensions or unexpected indexed
+or exclusion counts stop the run. The original CSV is copied unchanged.
+The sorted excluded_images.csv lists both paths, original dimensions, ratio
+and reason. Its SHA-256 is recorded in run.json alongside the QC policy,
+separate counts and eligible cohort size. The count field describes the
+selected run after any pilot limit.
+
+Before Pillow opens an eligible file, check PNG signature and IHDR, positive
+dimensions, sides up to 4096 pixels, area up to 4,194,304 pixels and ratio up
+to 4:1. These conservative safety limits allow rounding around 3:1 for the
+1024-wide release. Violations stop processing for review without silently
+changing the cohort. Pillow's own decompression protection stays enabled.
+
+Preserve brax-png-512. Its six existing shards precede the first excluded
+row (zero-based index 3233), but run.json and each shard's run fingerprint
+refer to the old selection. Use the new brax-png-512-qc1 prefix above.
+After reviewing the check output, run the following manually on the VM.
+Use one writer. Repeating this command with matching inputs and code resumes
+only the new run. Expect 79 full shards and 506 images in part-00079.tar.
+
+```bash
+python -m brax.png "$SRC" "$DEST" --billing-project "$PROJECT" --workers 2
+```

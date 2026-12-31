@@ -2,6 +2,7 @@
 import argparse
 import csv
 import io
+import struct
 import time
 from collections import Counter
 from pathlib import Path
@@ -11,10 +12,15 @@ from google.cloud import storage
 from PIL import Image
 
 import process
-from brax.convert import encode, read, sha, write_shards
+from brax.convert import encode, put, read, sha, write_shards
 
 CSV = 'master_spreadsheet_update.csv'
 COUNT = 40967
+EXPECTED_EXCLUSIONS = 13
+MAX_RATIO = 3
+MAX_SIDE = 4096
+MAX_PIXELS = 4194304
+EXCLUDED = 'excluded_images.csv'
 
 
 def rows(sheet):
@@ -46,7 +52,37 @@ def indexed_items(items, sheet):
     return [(name, available[name]) for name in sorted(expected)]
 
 
+def geometry(items, sheet):
+    """Audit the entire matched release before sampling or reading image bytes."""
+    excluded = {}
+    for row in rows(sheet):
+        try:
+            h, w = int(row['Rows']), int(row['Columns'])
+            if min(h, w) <= 0 or not row['DicomPath']:
+                raise ValueError
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid dimensions or DicomPath for {row['PngPath']}") from exc
+        if max(h, w) > MAX_RATIO * min(h, w):
+            excluded[row['PngPath']] = (row['DicomPath'], h, w, max(h, w)/min(h, w))
+    eligible = [(n, b) for n, b in items if n not in excluded]
+    print(f'geometric_exclusions={len(excluded)} eligible={len(eligible)}', flush=True)
+    if len(items) != COUNT or len(excluded) != EXPECTED_EXCLUSIONS:
+        raise ValueError('Unexpected BRAX v1.1.0 indexed or geometry exclusion count')
+    buf = io.StringIO(newline='')
+    writer = csv.writer(buf, lineterminator='\n')
+    writer.writerow(['PngPath', 'DicomPath', 'Rows', 'Columns', 'aspect_ratio', 'exclusion_reason'])
+    for path in sorted(excluded):
+        writer.writerow([path, *excluded[path], f'original_aspect_ratio_gt_{MAX_RATIO}'])
+    return eligible, buf.getvalue().encode()
+
+
 def convert(raw):
+    if len(raw) < 33 or raw[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR':
+        raise ValueError('Expected grayscale PNG with a complete IHDR')
+    w, h = struct.unpack_from('>II', raw, 16)
+    if (not min(w, h) or max(w, h) > MAX_SIDE or w*h > MAX_PIXELS
+            or max(w, h) > 4*min(w, h)):
+        raise ValueError(f'Unsafe PNG dimensions {w}x{h}')
     with Image.open(io.BytesIO(raw)) as im:
         frames = getattr(im, 'n_frames', 1)
         if (im.format != 'PNG' or im.mode != 'L' or raw[24:26] != bytes([8, 0])
@@ -79,7 +115,7 @@ def run(client, source, destination, billing_project, workers=2, limit=None, che
         raise ValueError('Provide billing project and positive workers/limit')
     if src == dst or not out or not out.rstrip('/').split('/')[-1].startswith('brax-png-'):
         raise ValueError('Use a dedicated brax-png- prefix in a separate bucket')
-    if limit and not check and out == 'brax-png-512/':
+    if limit and not check and out in ('brax-png-512/', 'brax-png-512-qc1/'):
         raise ValueError('Use a separate pilot destination with --limit')
     reader = client.bucket(src, user_project=billing_project)
     csv_blob = reader.get_blob(prefix+CSV)
@@ -90,9 +126,9 @@ def run(client, source, destination, billing_project, workers=2, limit=None, che
         prefix=prefix+'images/', fields='items(name,generation),nextPageToken')
         if b.name.lower().endswith('.png')]
     items = indexed_items(objects, sheet)
+    indexed_count = len(items)
+    items, excluded = geometry(items, sheet)
     count = len(items)
-    if count != COUNT and limit is None and not check:
-        raise ValueError('Unexpected BRAX v1.1.0 indexed count')
 
     def load(item):
         name, blob = item
@@ -113,8 +149,13 @@ def run(client, source, destination, billing_project, workers=2, limit=None, che
     items = items[:limit]
     root = Path(__file__).resolve().parent.parent
     config = dict(source=source, adapter='brax-png', count=len(items), edge=512,
-                  shard_size=process.SHARD, source_png_count=len(objects), indexed_count=count,
-                  excluded_unindexed_count=len(objects)-count,
+                  shard_size=process.SHARD, source_png_count=len(objects), indexed_count=indexed_count,
+                  qc_policy=dict(source='Rows,Columns', exclude_ratio_gt=MAX_RATIO,
+                                 max_png_side=MAX_SIDE, max_png_pixels=MAX_PIXELS,
+                                 max_png_ratio=4),
+                  geometric_exclusion_count=indexed_count-count, eligible_count=count,
+                  exclusion_manifest=EXCLUDED, exclusion_sha256=sha(excluded),
+                  excluded_unindexed_count=len(objects)-indexed_count,
                   input_sha256=sha(encode([(n, b.generation) for n, b in items])),
                   spreadsheet_sha256=sha(sheet), spreadsheet_source=csv_blob.name,
                   spreadsheet_generation=str(csv_blob.generation),
@@ -122,7 +163,11 @@ def run(client, source, destination, billing_project, workers=2, limit=None, che
                         ['brax/png.py', 'brax/convert.py', 'brax/requirements.txt',
                          'requirements.txt', 'process.py']})
     indexed = time.monotonic()
-    written, size = write_shards(client.bucket(dst), out, config, sheet, items, load, workers, CSV)
+    bucket = client.bucket(dst)
+    # Validate ownership before adding any sidecar to a previously used prefix.
+    put(bucket, out+'run.json', encode(config), 'application/json')
+    put(bucket, out+EXCLUDED, excluded, 'text/csv')
+    written, size = write_shards(bucket, out, config, sheet, items, load, workers, CSV)
     elapsed = time.monotonic() - indexed
     print(f'New images={written} TAR bytes={size} indexing={indexed-started:.2f}s '
           f'write phase={elapsed:.2f}s')
