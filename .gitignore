@@ -8,3 +8,9 @@
 !chexpert.py
 !padchest.py
 !test_padchest.py
+
+!brax/
+!brax/convert.py
+!brax/test_convert.py
+!brax/requirements.txt
+!brax/README.md

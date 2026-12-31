@@ -162,3 +162,8 @@ writer per destination.
 ```
 
 Tests use synthetic images and mocked GCS. No patient data is included.
+
+## BRAX on GCS
+
+See the [BRAX DICOM adapter](brax/README.md) for setup, a read-only check,
+a small pilot and resumable production conversion. Run it as a Python module.
